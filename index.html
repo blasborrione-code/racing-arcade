@@ -2371,9 +2371,9 @@ function draw() {
     drawSpeedLines();
 
     // clima / ambiente
-    if (sunset) { const g = ctx.createLinearGradient(0, 0, 0, 750); g.addColorStop(0, 'rgba(240,105,115,0.28)'); g.addColorStop(1, 'rgba(110,40,120,0.16)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 400, 750); }
+    if (sunset && !window.__fx2) { const g = ctx.createLinearGradient(0, 0, 0, 750); g.addColorStop(0, 'rgba(240,105,115,0.28)'); g.addColorStop(1, 'rgba(110,40,120,0.16)'); ctx.fillStyle = g; ctx.fillRect(0, 0, 400, 750); }
     if (estrellas >= 1) { ctx.fillStyle = (Math.floor(t / 300) % 2 === 0) ? "rgba(255, 0, 0, 0.15)" : "rgba(0, 0, 255, 0.15)"; ctx.fillRect(0, 0, 400, 750); }
-    if (rain) {
+    if (rain && !window.__fx2) {
         ctx.fillStyle = "rgba(10, 40, 90, 0.22)"; ctx.fillRect(0, 0, 400, 750); ctx.strokeStyle = "rgba(200,220,255,0.45)"; ctx.lineWidth = 1; ctx.beginPath();
         for (let r = 0; r < 45; r++) { let rx = Math.random() * 420, ry = Math.random() * 750; ctx.moveTo(rx, ry); ctx.lineTo(rx - 6, ry + 20); }
         ctx.stroke();
@@ -7047,6 +7047,7 @@ startGameLogic = function () {
 
 // ---------- RÁFAGAS DE VIENTO (empujan el auto, con aviso) ----------
 const rafagas = { cd: 500, t: 0, av: 0, dir: 1 };
+window.__rafagas = rafagas;      // (mejoras46 lo usa para que la lluvia y la nieve se muevan con las ráfagas)
 const _up = update;
 update = function (dt) {
     _up(dt);
@@ -7124,6 +7125,7 @@ const nubes = (() => { const c = document.createElement('canvas'); c.width = 400
 
 function pintar(tipo, a, dt, avanza) {
     if (a <= 0.01) return;
+    if (window.__fx2 && window.__fx2.pintar(tipo, a, dt, avanza)) return;       // climas nuevos (mejoras46). Si no la pegaste, sigue el dibujo de siempre
     ctx.save(); ctx.globalAlpha = a;
     if (tipo === 'amanecer') {
         const g = ctx.createLinearGradient(0, 0, 0, 750); g.addColorStop(0, 'rgba(255,150,110,0.30)'); g.addColorStop(0.5, 'rgba(255,200,140,0.14)'); g.addColorStop(1, 'rgba(255,230,170,0.06)');
@@ -8747,6 +8749,279 @@ update = function (dt) {
 };
 
 } catch (e) { console.error('Mejoras45:', e); } })();
+
+// ===== MEJORAS 46 - CLIMAS PROFESIONALES: lluvia con capas y salpicaduras, tormenta con rayos, niebla volumétrica, nieve con profundidad, tormenta de arena, atardecer y amanecer cinematográficos, noche con luz de luna (pegar justo ANTES de la línea:  } catch (e) { console.error("Error crítico:", e); }  -- debajo de mejoras45) =====
+// Reemplaza el dibujo de los climas (antes eran capas de color planas). Se arma con imágenes chicas pre-dibujadas, así que no pesa.
+// Incluye un ajuste automático de calidad: si el celu va justo, baja solo la cantidad de partículas (el clima se ve igual pero más liviano).
+(function () { try {
+
+// ---------- PERILLAS ----------
+const FX = true;                  // true = climas nuevos | false = vuelven los climas viejos (por si algo no te gusta)
+const CALIDAD = 1;                // máximo de partículas (1 = todo | 0.6 = más liviano). Además el juego la baja solo si va lento
+const AUTO_CALIDAD = true;        // baja y sube la calidad según los cuadros por segundo del celu
+const INTENSIDAD_LLUVIA = 1;      // lluvia: 1 = normal | 0.6 = suave | 1.4 = fuerte
+const INTENSIDAD_NIEVE = 1;       // nieve: cantidad de copos
+const INTENSIDAD_ARENA = 1;       // tormenta de arena: cantidad de polvo
+const RAYOS_PANTALLA = 3;         // cuánto tiembla la pantalla con un rayo (0 = nada)
+const VIGNETA_CLIMA = 1;          // fuerza de los bordes oscuros/coloreados de cada clima (0 = sin)
+
+if (!FX) return;
+const W = 400, Hh = 750;
+const LX = [75, 157.5, 242.5, 325];
+
+// ---------- CALIDAD AUTOMÁTICA ----------
+let q = Math.min(1, CALIDAD), emaDt = 16.7, tAnt = performance.now(), tAjuste = performance.now(), lento = 0, rapido = 0;
+(function medir() {
+    const t = performance.now(), d = Math.min(100, t - tAnt); tAnt = t; emaDt += (d - emaDt) * 0.05;
+    if (AUTO_CALIDAD && typeof state !== 'undefined' && state === 'PLAYING' && t - tAjuste > 1500) {
+        tAjuste = t;
+        if (emaDt > 23) { lento++; rapido = 0; if (lento >= 2 && q > 0.35) { q = Math.max(0.35, q - 0.12); lento = 0; } }
+        else if (emaDt < 18.5) { rapido++; lento = 0; if (rapido >= 4 && q < CALIDAD) { q = Math.min(CALIDAD, q + 0.06); rapido = 0; } }
+        else { lento = 0; rapido = 0; }
+    }
+    requestAnimationFrame(medir);
+})();
+
+// ---------- DIBUJITOS PRE-ARMADOS ----------
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; };
+const CACHE = {};
+function una(k, f) { return CACHE[k] || (CACHE[k] = f()); }
+const blob = (r, g, b, S) => una('b' + [r, g, b, S], () => { const [c, x] = mk(S, S), gr = x.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2); gr.addColorStop(0, `rgba(${r},${g},${b},1)`); gr.addColorStop(0.35, `rgba(${r},${g},${b},0.55)`); gr.addColorStop(0.7, `rgba(${r},${g},${b},0.15)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`); x.fillStyle = gr; x.fillRect(0, 0, S, S); return c; });
+const flake = S => una('f' + S, () => { const [c, x] = mk(S, S), gr = x.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.45, 'rgba(255,255,255,0.8)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = gr; x.fillRect(0, 0, S, S); return c; });
+const streak = (r, g, b) => una('s' + [r, g, b], () => { const [c, x] = mk(96, 16), gr = x.createRadialGradient(48, 48, 0, 48, 48, 48); gr.addColorStop(0, `rgba(${r},${g},${b},0.95)`); gr.addColorStop(0.5, `rgba(${r},${g},${b},0.35)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`); x.save(); x.scale(1, 16 / 96); x.fillStyle = gr; x.fillRect(0, 0, 96, 96); x.restore(); return c; });
+// niebla/polvo: textura que se repite sin cortes (se dibujan manchas también del otro lado del borde)
+const niebla = (r, g, b, al, seed) => una('n' + [r, g, b, al, seed], () => {
+    const S = 512, [c, x] = mk(S, S); let s = seed * 9301 + 49297; const R = () => { s = (s * 9301 + 49297) % 233280; return s / 233280; };
+    for (let i = 0; i < 38; i++) {
+        const px = R() * S, py = R() * S, rad = 70 + R() * 110, a2 = al * (0.5 + R() * 0.7);
+        for (const ox of [-S, 0, S]) for (const oy of [-S, 0, S]) {
+            const cx = px + ox, cy = py + oy; if (cx + rad < 0 || cx - rad > S || cy + rad < 0 || cy - rad > S) continue;
+            const gr = x.createRadialGradient(cx, cy, 0, cx, cy, rad); gr.addColorStop(0, `rgba(${r},${g},${b},${a2})`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`); x.fillStyle = gr; x.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
+        }
+    }
+    return c;
+});
+const viñeta = (r, g, b, al) => una('v' + [r, g, b, al], () => { const [c, x] = mk(W, Hh), gr = x.createRadialGradient(W / 2, Hh * 0.47, 120, W / 2, Hh * 0.47, 500); gr.addColorStop(0, `rgba(${r},${g},${b},0)`); gr.addColorStop(0.55, `rgba(${r},${g},${b},${al * 0.25})`); gr.addColorStop(1, `rgba(${r},${g},${b},${al})`); x.fillStyle = gr; x.fillRect(0, 0, W, Hh); return c; });
+const rayos = (r, g, b, al) => una('r' + [r, g, b, al], () => {       // rayos de luz que bajan desde arriba
+    const [c, x] = mk(W, Hh); const ang = [-0.5, -0.28, -0.08, 0.14, 0.34, 0.55], an = [70, 46, 90, 52, 80, 40];
+    ang.forEach((a0, i) => { const ox = 200 + a0 * 260, gr = x.createLinearGradient(ox, 0, ox + a0 * 500, 640); gr.addColorStop(0, `rgba(${r},${g},${b},${al})`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`); x.fillStyle = gr; x.beginPath(); x.moveTo(ox - an[i] * 0.25, -10); x.lineTo(ox + an[i] * 0.25, -10); x.lineTo(ox + a0 * 500 + an[i], 640); x.lineTo(ox + a0 * 500 - an[i], 640); x.closePath(); x.fill(); });
+    return c;
+});
+const grad = (k, y0, y1, stops) => una('g' + k, () => { const g = ctx.createLinearGradient(0, y0, 0, y1); stops.forEach(s => g.addColorStop(s[0], s[1])); return g; });
+
+// ---------- ESTADO COMÚN ----------
+const gustos = () => window.__rafagas || { t: 0, dir: 1 };
+let viento = 0;                                              // empuje suave del viento (se suaviza)
+const spd = () => (typeof currentSpeed === 'number' ? currentSpeed : 0);
+function relleno(modo, estilo, a, y0, y1) { ctx.globalCompositeOperation = modo; ctx.globalAlpha = a; ctx.fillStyle = estilo; ctx.fillRect(0, y0 || 0, W, (y1 === undefined ? Hh : y1) - (y0 || 0)); ctx.globalCompositeOperation = 'source-over'; }
+function bordes(r, g, b, al, a) { if (VIGNETA_CLIMA <= 0) return; ctx.globalAlpha = a * Math.min(1, VIGNETA_CLIMA); ctx.drawImage(viñeta(r, g, b, al), 0, 0); }
+const OFF = {}, [BUF, bx2] = mk(W, Hh);
+// capa de niebla/polvo con "borde suave": se dibuja en un lienzo aparte y se desvanece con un degradado (así no se ve ningún corte). fade = [dónde empieza a verse, dónde termina de verse] (en px; si el primero es mayor, se ve más abajo)
+function capaNiebla(id, t, tile, velX, velY, alfa, a, fade) {
+    const S = 512, o = OFF[id] || (OFF[id] = { y: 0, t: t }), dtm = Math.min(60, t - o.t); o.t = t; o.y = (o.y + spd() * velY * dtm / 16.67) % S;       // el avance vertical se va sumando (no salta cuando cambia la velocidad)
+    const ox = Math.round(-(((t * velX) % S) + S) % S), oy = Math.round(o.y);                                          // (la textura se corre siempre de a píxeles enteros)
+    bx2.globalCompositeOperation = 'source-over'; bx2.globalAlpha = 1; bx2.clearRect(0, 0, W, Hh);
+    for (let x = ox - S; x < W; x += S) for (let y = oy - S; y < Hh; y += S) bx2.drawImage(tile, x, y);
+    if (fade) { const g = una('fd' + fade, () => { const g2 = bx2.createLinearGradient(0, fade[0], 0, fade[1]); g2.addColorStop(0, 'rgba(0,0,0,1)'); g2.addColorStop(1, 'rgba(0,0,0,0)'); return g2; }); bx2.globalCompositeOperation = 'destination-in'; bx2.fillStyle = g; bx2.fillRect(0, 0, W, Hh); bx2.globalCompositeOperation = 'source-over'; }
+    ctx.globalAlpha = a * alfa; ctx.drawImage(BUF, 0, 0);
+}
+
+// ---------- LLUVIA Y TORMENTA ----------
+const LL = [[55, 10, 15, 0.8, 0.20], [40, 16, 20, 1.0, 0.30], [18, 26, 27, 1.5, 0.42]];    // capas: [cantidad, largo, velocidad, grosor, brillo]
+const gotas = LL.map(c => { const n = Math.ceil(c[0] * 1.7); return Array.from({ length: n }, () => ({ x: Math.random() * 460 - 30, y: Math.random() * 780 - 20, k: 0.8 + Math.random() * 0.4 })); });
+const salp = Array.from({ length: 30 }, () => ({ t: 99, x: 0, y: 0, L: 30, s: 1 }));
+let rayo = { t: 0, prox: 300, pts: [], ram: [], x: 200 };
+function lluvia(t, a, dt, avanza, fuerte) {
+    const I = INTENSIDAD_LLUVIA * (fuerte ? 1.55 : 1);
+    // 1) color: apagado y azulado (más oscuro si es tormenta)
+    const g = fuerte ? grad('lt', 0, Hh, [[0, 'rgb(120,134,160)'], [1, 'rgb(166,178,202)']]) : grad('ll', 0, Hh, [[0, 'rgb(168,182,204)'], [1, 'rgb(208,218,232)']]);
+    relleno('multiply', g, a);
+    relleno('source-over', grad('lv', 0, 300, [[0, 'rgba(70,84,110,0.40)'], [1, 'rgba(70,84,110,0)']]), a, 0, 300);          // cielo cubierto arriba
+    // 2) gotas en 3 capas (las de adelante más largas, rápidas y brillantes)
+    const gs = gustos(), obj = gs.t > 0 ? gs.dir : 0; viento += (obj - viento) * Math.min(1, 0.05 * dt);
+    const slant = -0.17 + viento * -0.32 + (fuerte ? -0.05 : 0);
+    ctx.save(); ctx.lineCap = 'round';
+    LL.forEach((c, i) => {
+        const n = Math.min(gotas[i].length, Math.floor(c[0] * q * I)), L = c[1] * (1 + spd() * 0.025), v = (c[2] + spd() * 0.55) * (fuerte ? 1.1 : 1);
+        ctx.strokeStyle = fuerte ? 'rgb(214,226,246)' : 'rgb(220,232,248)'; ctx.lineWidth = c[3]; ctx.globalAlpha = Math.min(1, a * c[4] * 1.45 * (fuerte ? 1.15 : 1));
+        ctx.beginPath();
+        for (let j = 0; j < n; j++) {
+            const p = gotas[i][j];
+            if (avanza) { p.y += v * p.k * dt; p.x += slant * v * p.k * dt; if (p.y > Hh + 30) { p.y = -L - Math.random() * 60; p.x = Math.random() * 460 - 30; } if (p.x < -40) p.x += 480; else if (p.x > 440) p.x -= 480; }
+            ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - slant * L, p.y - L);
+        }
+        ctx.stroke();
+    });
+    ctx.restore();
+    // 3) salpicaduras en el asfalto
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = 'rgb(190,210,235)'; ctx.lineWidth = 1;
+    const ns = Math.floor(salp.length * q * Math.min(1, I));
+    for (let i = 0; i < ns; i++) {
+        const s = salp[i];
+        if (s.t >= s.L) { if (avanza && Math.random() < 0.28 * dt) { s.t = 0; s.x = 40 + Math.random() * 320; s.y = 30 + Math.random() * 700; s.L = 14 + Math.random() * 10; s.s = 0.7 + Math.random() * 0.8; } continue; }
+        if (avanza) { s.t += dt; s.y += spd() * 0.5 * dt; }
+        const k = s.t / s.L; ctx.globalAlpha = a * (1 - k) * 0.5; ctx.beginPath(); ctx.ellipse(s.x, s.y, (1 + k * 5.5) * s.s, (0.5 + k * 2.2) * s.s, 0, 0, 6.283); ctx.stroke();
+    }
+    ctx.restore();
+    // 4) brillo de asfalto mojado (reflejo suave en el centro de cada carril)
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 4; i++) { const cx = LX[i], gr = ctx.createLinearGradient(cx - 36, 0, cx + 36, 0); gr.addColorStop(0, 'rgba(150,175,210,0)'); gr.addColorStop(0.5, `rgba(150,175,210,${fuerte ? 0.07 : 0.055})`); gr.addColorStop(1, 'rgba(150,175,210,0)'); ctx.globalAlpha = a; ctx.fillStyle = gr; ctx.fillRect(cx - 36, 0, 72, Hh); }
+    ctx.restore();
+    bordes(8, 12, 26, fuerte ? 0.6 : 0.42, a);
+    if (fuerte) relampago(t, a, dt, avanza);
+}
+function relampago(t, a, dt, avanza) {
+    if (avanza) {
+        rayo.prox -= dt;
+        if (rayo.prox <= 0 && a > 0.8) {
+            rayo.t = 18; rayo.x = 50 + Math.random() * 300; rayo.prox = 260 + Math.random() * 520;
+            let x = rayo.x, y = 0; rayo.pts = [[x, y]]; rayo.ram = [];
+            const n = 11, fin = 420 + Math.random() * 300;
+            for (let i = 0; i < n; i++) { x += (Math.random() - 0.5) * 56; y += fin / n * (0.7 + Math.random() * 0.6); rayo.pts.push([x, y]); if (i > 1 && i < n - 2 && Math.random() < 0.3) { let bx = x, by = y; const r = [[bx, by]]; for (let j = 0; j < 4; j++) { bx += (Math.random() < 0.5 ? -1 : 1) * (12 + Math.random() * 22); by += 18 + Math.random() * 22; r.push([bx, by]); } rayo.ram.push(r); } }
+            try { if (RAYOS_PANTALLA > 0 && typeof screenShake === 'number') screenShake = Math.max(screenShake, RAYOS_PANTALLA); } catch (e) { }
+        }
+        if (rayo.t > 0) rayo.t -= dt;
+    }
+    if (rayo.t <= 0) return;
+    const T = rayo.t, k = (T > 14 ? 1 : T > 11 ? 0.28 : T > 6 ? 0.85 : 0.3) * Math.min(1, T / 10 + 0.25);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = a * 0.34 * k; ctx.fillStyle = 'rgb(176,196,240)'; ctx.fillRect(0, 0, W, Hh);       // el flash ilumina todo
+    const gr = ctx.createRadialGradient(rayo.x, 0, 0, rayo.x, 0, 420); gr.addColorStop(0, 'rgba(235,240,255,0.55)'); gr.addColorStop(1, 'rgba(235,240,255,0)'); ctx.globalAlpha = a * k; ctx.fillStyle = gr; ctx.fillRect(0, 0, W, 460);
+    ctx.globalCompositeOperation = 'source-over'; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const trazo = pts => { ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke(); };
+    [[8, 'rgba(120,150,255,0.18)'], [3.4, 'rgba(190,210,255,0.55)'], [1.5, 'rgba(255,255,255,1)']].forEach(c => {
+        ctx.lineWidth = c[0]; ctx.strokeStyle = c[1]; ctx.globalAlpha = a * k; trazo(rayo.pts); ctx.lineWidth = c[0] * 0.55; rayo.ram.forEach(trazo);
+    });
+    ctx.restore();
+}
+
+// ---------- NIEBLA ----------
+function nieblaClima(t, a, dt, avanza) {
+    relleno('multiply', grad('nm', 0, Hh, [[0, 'rgb(200,208,220)'], [1, 'rgb(236,240,246)']]), a);
+    capaNiebla('n1', t, niebla(214, 222, 232, 0.55, 3), 0.010, 0.55, 0.85, a, [620, 120]);       // banco de niebla lejano (se mueve lento)
+    relleno('source-over', grad('nh', 0, Hh, [[0, 'rgba(208,216,226,0.93)'], [0.42, 'rgba(208,216,226,0.60)'], [0.75, 'rgba(208,216,226,0.20)'], [1, 'rgba(208,216,226,0.05)']]), a);
+    capaNiebla('n2', t, niebla(226, 232, 240, 0.60, 8), -0.018, 0.95, 0.6, a, [80, 560]);        // banco cercano (más rápido y para el otro lado)
+    // la luz de tus faros "rompe" un poco la niebla
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = a * 0.5;
+    try { const px = player.x + player.w / 2, py = player.y; const gr = ctx.createRadialGradient(px, py - 70, 10, px, py - 70, 190); gr.addColorStop(0, 'rgba(255,244,214,0.20)'); gr.addColorStop(1, 'rgba(255,244,214,0)'); ctx.fillStyle = gr; ctx.fillRect(px - 190, py - 260, 380, 360); } catch (e) { }
+    ctx.restore();
+    bordes(190, 200, 214, 0.35, a);
+}
+
+// ---------- NIEVE ----------
+const COPOS = [[95, 1.1, 2.0, 0.55, 5], [60, 1.8, 3.2, 0.8, 9], [16, 3.5, 5.2, 0.38, 26]];    // capas: [cantidad, velocidad, tamaño, brillo, tamaño del dibujito]
+const copos = COPOS.map(c => Array.from({ length: Math.ceil(c[0] * 1.5) }, () => ({ x: Math.random() * 440 - 20, y: Math.random() * 780 - 20, o: Math.random() * 6.28, k: 0.7 + Math.random() * 0.6 })));
+function nieveClima(t, a, dt, avanza) {
+    relleno('source-over', 'rgba(222,233,255,0.12)', a);
+    relleno('screen', grad('nv', 0, Hh, [[0, 'rgba(120,140,185,0.55)'], [0.6, 'rgba(70,86,120,0.12)'], [1, 'rgba(40,50,80,0)']]), a * 0.8);
+    relleno('source-over', grad('nt', 0, 220, [[0, 'rgba(236,243,255,0.38)'], [1, 'rgba(236,243,255,0)']]), a, 0, 220);
+    const gs = gustos(), emp = (gs.t > 0 ? gs.dir : 0) * 2.2; viento += ((gs.t > 0 ? gs.dir : 0) - viento) * Math.min(1, 0.05 * dt);
+    COPOS.forEach((c, i) => {
+        const n = Math.min(copos[i].length, Math.floor(c[0] * q * INTENSIDAD_NIEVE)), S = c[4], spr = flake(S * 2);
+        ctx.globalAlpha = a * c[3];
+        for (let j = 0; j < n; j++) {
+            const p = copos[i][j];
+            if (avanza) {
+                p.y += (c[1] * p.k + spd() * (0.12 + i * 0.1)) * dt; p.o += 0.035 * dt * p.k; p.x += (Math.sin(p.o) * (0.5 + i * 0.35) + emp * (0.35 + i * 0.3)) * dt;
+                if (p.y > 790) { p.y = -20; p.x = Math.random() * 440 - 20; } if (p.x > 430) p.x = -20; else if (p.x < -30) p.x = 430;
+            }
+            const d = c[2] * p.k * 1.25;
+            ctx.drawImage(spr, p.x - d, p.y - d, d * 2, d * 2);
+        }
+    });
+    bordes(185, 205, 240, 0.36, a);
+}
+
+// ---------- TORMENTA DE ARENA ----------
+const POLVO = [[46, 10, 6, 34, 0.20], [34, 15, 9, 54, 0.28], [14, 22, 14, 90, 0.36]];     // capas: [cantidad, velocidad, grosor, largo, brillo]
+const polvo = POLVO.map(c => Array.from({ length: Math.ceil(c[0] * 1.4) }, () => ({ x: Math.random() * 520 - 60, y: Math.random() * 780, k: 0.8 + Math.random() * 0.5 })));
+function arenaClima(t, a, dt, avanza) {
+    relleno('multiply', grad('am', 0, Hh, [[0, 'rgb(244,190,132)'], [0.55, 'rgb(250,212,168)'], [1, 'rgb(252,230,200)']]), a);
+    relleno('source-over', grad('ah', 0, Hh, [[0, 'rgba(214,150,76,0.52)'], [0.5, 'rgba(214,150,76,0.20)'], [1, 'rgba(214,150,76,0.04)']]), a);
+    capaNiebla('a1', t, niebla(226, 164, 88, 0.62, 5), 0.16, 0.35, 0.5, a, [700, 60]);          // velos de polvo que pasan rápido
+    capaNiebla('a2', t, niebla(236, 190, 120, 0.55, 12), 0.27, 0.5, 0.38, a, [60, 700]);
+    const spr = streak(244, 214, 160);
+    POLVO.forEach((c, i) => {
+        const n = Math.min(polvo[i].length, Math.floor(c[0] * q * INTENSIDAD_ARENA));
+        ctx.globalAlpha = a * c[4];
+        for (let j = 0; j < n; j++) {
+            const p = polvo[i][j];
+            if (avanza) { p.x -= c[1] * p.k * dt; p.y += spd() * (0.1 + i * 0.05) * dt; if (p.x < -c[3] * 1.2) { p.x = 440 + Math.random() * 60; p.y = Math.random() * 780; } if (p.y > 790) p.y = -10; }
+            ctx.drawImage(spr, p.x, p.y, c[3] * p.k, c[2] * p.k);
+        }
+    });
+    bordes(120, 70, 20, 0.5, a);
+}
+
+// ---------- VIENTO (las hojas las sigue dibujando mejoras35; acá se suman las líneas de viento) ----------
+const lineasV = Array.from({ length: 12 }, () => ({ x: Math.random() * 500 - 50, y: Math.random() * 750, l: 40 + Math.random() * 80, v: 6 + Math.random() * 6, a: Math.random() }));
+function vientoExtra(t, a, dt, avanza) {
+    relleno('multiply', grad('vm', 0, Hh, [[0, 'rgb(255,236,206)'], [1, 'rgb(255,246,230)']]), a);
+    const spr = streak(255, 250, 235), gs = gustos(), f = gs.t > 0 ? 2.1 : 1;
+    for (let i = 0; i < lineasV.length * q; i++) {
+        const p = lineasV[i];
+        if (avanza) { p.x += p.v * f * dt * (gs.t > 0 ? gs.dir : 1); p.y += spd() * 0.1 * dt; if (p.x > 520 || p.x < -140 || p.y > 770) { p.y = Math.random() * 750; p.x = (gs.t > 0 && gs.dir < 0) ? 520 : -100; p.l = 40 + Math.random() * 80; } }
+        ctx.globalAlpha = a * 0.22 * (gs.t > 0 ? 1.5 : 1); ctx.drawImage(spr, p.x, p.y, p.l, 3);
+    }
+    bordes(90, 60, 20, 0.22, a);
+    return false;      // y deja que mejoras35 dibuje las hojas
+}
+
+// ---------- ATARDECER / AMANECER / NOCHE ----------
+function atardecer(t, a) {
+    relleno('multiply', grad('sm', 0, Hh, [[0, 'rgb(255,190,152)'], [0.55, 'rgb(255,212,186)'], [1, 'rgb(255,230,214)']]), a);              // cálido pero claro: el agua sigue azul y el pasto verde
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = a * 0.55;
+    ctx.drawImage(blob(255, 150, 80, 256), -30, -230, 460, 460);                                              // el sol, bajo, arriba
+    ctx.globalAlpha = a * 0.045; ctx.drawImage(rayos(255, 190, 120, 0.9), 0, 0);
+    ctx.globalAlpha = a * 0.11; ctx.drawImage(blob(255, 120, 80, 128), 250, 190, 110, 110); ctx.globalAlpha = a * 0.07; ctx.drawImage(blob(255, 170, 110, 128), 295, 300, 70, 70); ctx.globalAlpha = a * 0.07; ctx.drawImage(blob(255, 110, 140, 128), 170, 120, 150, 150);     // reflejos de lente
+    ctx.restore();
+    relleno('screen', grad('sg', 0, Hh, [[0, 'rgba(255,150,100,0.20)'], [1, 'rgba(255,120,110,0.10)']]), a);                 // baño dorado: levanta la luz (el asfalto no queda barroso)
+    bordes(90, 30, 70, 0.34, a);
+}
+function amanecer(t, a, dt) {
+    relleno('multiply', grad('dm', 0, Hh, [[0, 'rgb(255,214,206)'], [0.5, 'rgb(244,232,250)'], [1, 'rgb(240,246,255)']]), a);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = a * 0.6;
+    ctx.drawImage(blob(255, 224, 160, 256), -40, -240, 480, 480);
+    ctx.globalAlpha = a * 0.10; ctx.drawImage(rayos(255, 236, 190, 0.9), 0, 0);
+    ctx.restore();
+    capaNiebla('d1', t, niebla(255, 226, 232, 0.5, 21), 0.006, 0.4, 0.55, a, [250, 560]);           // neblina baja del amanecer
+    bordes(60, 40, 90, 0.26, a);
+}
+function noche(t, a) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = a * 0.5; ctx.drawImage(blob(90, 120, 235, 256), 20, -280, 360, 360); ctx.restore();       // luz de luna fría desde arriba
+    relleno('screen', grad('nn', 0, Hh, [[0, 'rgba(40,60,130,0.22)'], [1, 'rgba(10,16,50,0.04)']]), a);
+    bordes(0, 2, 24, 0.55, a);
+}
+
+// ---------- ENGANCHE: mejoras35 llama a esto para cada clima ----------
+window.__fx2 = {
+    activo: true,
+    pintar(tipo, a, dt, avanza) {
+        if (a <= 0.01) return true;
+        try {
+            const t = performance.now();
+            ctx.save();
+            const sinHud = () => { ctx.restore(); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; };
+            let tomado = true;
+            switch (tipo) {
+                case 'lluvia': lluvia(t, a, dt, avanza, false); break;
+                case 'tormenta': lluvia(t, a, dt, avanza, true); break;
+                case 'niebla': nieblaClima(t, a, dt, avanza); break;
+                case 'nieve': nieveClima(t, a, dt, avanza); break;
+                case 'arena': arenaClima(t, a, dt, avanza); break;
+                case 'viento': tomado = vientoExtra(t, a, dt, avanza); break;
+                case 'atardecer': atardecer(t, a); break;
+                case 'amanecer': amanecer(t, a, dt); break;
+                case 'noche': noche(t, a); break;
+                default: tomado = false;
+            }
+            sinHud();
+            return tomado;
+        } catch (e) { try { ctx.restore(); } catch (e2) { } console.error('Mejoras46:', e); return false; }
+    }
+};
+
+} catch (e) { console.error('Mejoras46:', e); } })();
 
 } catch (e) { console.error("Error crítico:", e); }
 </script>
