@@ -2295,7 +2295,7 @@ function draw() {
         }
     });
     items.forEach(it => drawItem(it, t));
-    if (night) { ctx.fillStyle = "rgba(0, 0, 20, 0.72)"; ctx.fillRect(0, 0, 400, 750); }
+    if (night) { ctx.fillStyle = "rgba(0, 0, 20, " + (typeof window.nocheOscuridad === 'function' ? window.nocheOscuridad() : 0.72).toFixed(3) + ")"; ctx.fillRect(0, 0, 400, 750); }
 
     enemies.forEach(en => {
         ctx.save();
@@ -7203,8 +7203,8 @@ const FORZAR_ESCENARIO = null;     // PARA PROBAR: 'playa_izq', 'playa_der', 'pl
 const ESCALA_OBJETOS = 1.3;        // tamaño de gente, sombrillas, toallas, tablas, objetos del mar, etc. (1 = como antes | 1.3 = 30% más grandes | 1.4 = máximo recomendado)
 const ESCALA_PALMERAS = 1.0;       // tamaño de las palmeras (1 = como antes)
 // CÓMO SE ARMA LA RUTA: arranca con un tramo de ruta normal y después se van alternando escenarios y ruta, siempre en distinto orden y con el mar en un lado, el otro o ambos.
-const RUTA_INICIAL = 1500;        // metros de ruta normal al comienzo de la partida
-const RUTA_ENTRE = [500, 900];     // metros de ruta normal entre un escenario y el siguiente (mínimo, máximo)
+const RUTA_INICIAL = 1000;        // metros de ruta normal al comienzo de la partida
+const RUTA_ENTRE = [200, 350];     // metros de ruta normal entre un escenario y el siguiente (mínimo, máximo)
 // Escenarios que pueden salir: e = escenario, mar = lado del mar, m = [mínimo, máximo] de metros que dura, p = qué tan seguido sale (1 = normal)
 const ESCENARIOS = [
     { e: 'playa', mar: 'izq', m: [800, 1100], p: 1 },
@@ -7247,17 +7247,33 @@ const H = n => { n = Math.imul(n ^ (n >>> 15), 2246822507); n = Math.imul(n ^ (n
     REG.W2M = W2M; REG.M2W = M2W; REG.tramoEn = tramoEn;
 
 // ---------- ARMADO ALEATORIO DE LA RUTA (distinto en cada partida) ----------
-const GEN = { lista: [], fin: 0, semilla: 1, ult: -1 };
-function reiniciarRuta() { GEN.lista = []; GEN.fin = 0; GEN.ult = -1; GEN.semilla = 1 + Math.floor(Math.random() * 1e6); }
+const GEN = { lista: [], fin: 0, semilla: 1, ult: -1, bolsa: [], vueltas: 0, ultNombre: '' };
+function reiniciarRuta() { GEN.lista = []; GEN.fin = 0; GEN.ult = -1; GEN.bolsa = []; GEN.vueltas = 0; GEN.ultNombre = ''; GEN.semilla = 1 + Math.floor(Math.random() * 1e6); }
+// BOLSA DE ESCENARIOS: salen TODOS una vez (en orden al azar) antes de que se repita alguno. Los difíciles no salen entre los primeros.
+const DIFICILES = ['puente', 'tunel'];      // no salen ni primero ni segundo en la primera vuelta
+function llenarBolsa(r) {
+    const nombres = []; ESCENARIOS.forEach(x => { if (nombres.indexOf(x.e) < 0) nombres.push(x.e); });
+    for (let i = nombres.length - 1; i > 0; i--) { const j = Math.floor(r(100 + i) * (i + 1)); const t = nombres[i]; nombres[i] = nombres[j]; nombres[j] = t; }
+    if (GEN.vueltas === 0) {      // primera vuelta: los difíciles se pasan al final
+        const faciles = nombres.filter(n => DIFICILES.indexOf(n) < 0), dificiles = nombres.filter(n => DIFICILES.indexOf(n) >= 0);
+        nombres.length = 0; faciles.slice(0, 2).forEach(n => nombres.push(n));
+        const resto = faciles.slice(2).concat(dificiles); for (let i = resto.length - 1; i > 0; i--) { const j = Math.floor(r(140 + i) * (i + 1)); const t = resto[i]; resto[i] = resto[j]; resto[j] = t; }
+        resto.forEach(n => nombres.push(n));
+    }
+    if (nombres.length > 1 && nombres[0] === GEN.ultNombre) { const t = nombres[0]; nombres[0] = nombres[1]; nombres[1] = t; }     // nunca el mismo dos veces seguidas
+    GEN.bolsa = nombres; GEN.vueltas++;
+}
 function generarTramo() {
     const k = GEN.lista.length, a = GEN.fin, r = n => H(GEN.semilla * 31 + k * 7 + n);
     let t, m;
     if (k === 0) { t = { e: 'ruta' }; m = RUTA_INICIAL; }
     else if (k % 2 === 0) { t = { e: 'ruta' }; m = Math.round(RUTA_ENTRE[0] + r(1) * (RUTA_ENTRE[1] - RUTA_ENTRE[0])); }
     else {
-        let tot = 0; ESCENARIOS.forEach((x, i) => { if (i !== GEN.ult || ESCENARIOS.length < 2) tot += x.p; });
+        if (!GEN.bolsa.length) llenarBolsa(r);
+        const nom = GEN.bolsa.shift(); GEN.ultNombre = nom;
+        let tot = 0; ESCENARIOS.forEach(x => { if (x.e === nom) tot += x.p; });       // entre las versiones del mismo escenario (playa izq / der / ambos) se elige según 'p'
         let q = r(2) * tot, el = 0;
-        for (let i = 0; i < ESCENARIOS.length; i++) { if (i === GEN.ult && ESCENARIOS.length > 1) continue; q -= ESCENARIOS[i].p; if (q <= 0) { el = i; break; } el = i; }
+        for (let i = 0; i < ESCENARIOS.length; i++) { if (ESCENARIOS[i].e !== nom) continue; el = i; q -= ESCENARIOS[i].p; if (q <= 0) break; }
         GEN.ult = el; const x = ESCENARIOS[el];
         t = Object.assign({}, x); delete t.m; delete t.p;
         m = Math.round(x.m[0] + r(3) * (x.m[1] - x.m[0]));
@@ -7487,6 +7503,8 @@ drawSpeedLines = function () {
         ctx.save(); ctx.globalAlpha = 0.94;
         objetosVisibles().forEach(o => o.def.pintar(o, rY, tm, 'alto'));
         ctx.restore();
+        const nk = typeof window.nocheLuz === 'function' ? window.nocheLuz() : 0;      // de noche: luces de faroles y fogatas (mejoras44)
+        if (nk > 0.02) { ctx.save(); ctx.globalCompositeOperation = 'lighter'; objetosVisibles().forEach(o => { if (o.def.luz) o.def.luz(o, rY, tm, nk); }); ctx.restore(); }
     } catch (e) { console.error('Mejoras36 altos:', e); }
 };
 
@@ -7748,6 +7766,17 @@ REG.crear = function (cfg) {
         return out;
     }
 
+    // luz de noche: el brillo de faroles y fogatas se dibuja encima de la oscuridad (así de noche sí se ve)
+    function luz(o, rY, t, k) {
+        const d = T[o.tipo]; if (!d || !d.o.brillo || !listo(o.tipo)) return;
+        const P = preparar(o.tipo), w = P.w, h = P.h, br = d.o.brillo, ph = o.sem * 0.37;
+        const y = rY - o.W; if (y < -120 || y > 870) return;
+        const f = br.tipo === 'fogata' ? 0.7 + 0.3 * Math.sin(t / 70 + ph) * Math.sin(t / 130 + ph * 2) : 0.9 + 0.1 * Math.sin(t / 700 + ph);
+        const cx = o.cx + (br.dx || 0) * w, cy = y + (br.dy || 0) * h, r = Math.max(34, w * br.r * 2.6) * (0.92 + 0.08 * f);
+        const gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+        gr.addColorStop(0, br.color.replace('A', (0.62 * f * k).toFixed(2))); gr.addColorStop(0.45, br.color.replace('A', (0.22 * f * k).toFixed(2))); gr.addColorStop(1, br.color.replace('A', '0'));
+        ctx.fillStyle = gr; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+    }
     function pintar(o, rY, t, capa) {
         const d = T[o.tipo]; if (!d || d.capa !== capa || !listo(o.tipo)) return;
         const P = preparar(o.tipo), w = P.w, h = P.h;
@@ -7808,7 +7837,7 @@ REG.crear = function (cfg) {
     }
 
     cfg.sombraAlpha = cfg.sombraAlpha || 0.22;
-    REG.registrar({ e: cfg.e, tramos: cfg.tramos, clima: cfg.clima, objetos, pintar, sombra, suelo });
+    REG.registrar({ e: cfg.e, tramos: cfg.tramos, clima: cfg.clima, objetos, pintar, sombra, suelo, luz });
 };
 
 // =====================================================================================
@@ -8590,6 +8619,104 @@ REG.crear({
 })();
 
 } catch (e) { console.error('Mejoras43:', e); } })();
+// ===== MEJORAS 44 - CLIMA SEGÚN EL ESCENARIO + NOCHE CON LUCES (pegar justo ANTES de la línea:  } catch (e) { console.error("Error crítico:", e); }  -- debajo de mejoras43) =====
+// (La "bolsa" de escenarios está dentro de mejoras36: ya viene en el index.html nuevo.)
+(function () { try {
+
+// ---------- PERILLAS ----------
+const FORZAR_CLIMA = null;        // PARA PROBAR: 'noche', 'lluvia', 'niebla'... y ese clima queda fijo (ignora la tabla). Dejalo en null para el juego normal
+const METROS_POR_CLIMA = 1000;    // cada cuántos metros se vuelve a sortear el clima
+const PRIMER_CLIMA = 1000;        // hasta estos metros siempre hay sol
+
+// QUÉ CLIMAS PUEDEN SALIR EN CADA ESCENARIO (si un clima está repetido, sale más seguido)
+const PERMITIDOS = {
+    ruta:     ['sol', 'sol', 'atardecer', 'amanecer', 'lluvia', 'niebla', 'viento', 'noche', 'tormenta'],
+    playa:    ['sol', 'sol', 'sol', 'atardecer', 'amanecer', 'viento'],
+    desierto: ['sol', 'sol', 'atardecer', 'amanecer', 'arena', 'arena'],
+    nieve:    ['nieve', 'nieve', 'nieve', 'niebla', 'sol', 'amanecer'],
+    bosque:   ['viento', 'viento', 'lluvia', 'niebla', 'amanecer', 'atardecer', 'noche'],
+    ciudad:   ['sol', 'sol', 'lluvia', 'niebla', 'atardecer', 'noche', 'noche'],
+    puente:   ['sol', 'sol', 'viento', 'niebla', 'atardecer', 'tormenta', 'noche'],
+    tunel:    ['sol']
+};
+// A PARTIR DE QUÉ METROS PUEDE SALIR CADA CLIMA (los suaves primero, los difíciles después)
+const DESDE = { sol: 0, nieve: 0, arena: 0, atardecer: 1000, amanecer: 1000, niebla: 1500, viento: 1500, lluvia: 2000, noche: 3000, tormenta: 4500 };
+
+// OSCURIDAD DE LA NOCHE (1 = negro total | 0 = nada). Antes era 0.72 en todos lados.
+const OSCURIDAD = { bosque: 0.56, ciudad: 0.58, puente: 0.60 };   // los demás escenarios usan OSCURIDAD_BASE
+const OSCURIDAD_BASE = 0.72;
+const LUCIERNAGAS = 22;           // cuántas luciérnagas hay de noche en el bosque (0 = ninguna)
+
+const H = n => { n = Math.imul(n ^ (n >>> 15), 2246822507); n = Math.imul(n ^ (n >>> 13), 3266489909); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
+const REG = window.__escenarios;
+const NOMBRE_N = e => { let h = 7; for (let i = 0; i < e.length; i++) h = (h * 31 + e.charCodeAt(i)) | 0; return h; };
+let sem = 1 + Math.floor(Math.random() * 1e6);
+
+// ---------- CLIMA SEGÚN METROS Y ESCENARIO ----------
+function escenarioDe(dy) {       // dy = cuántos px más arriba del auto mirar (así el clima cambia justo cuando se ve el escenario nuevo)
+    try { return REG.tramoEn(REG.W2M((typeof roadY === 'number' ? roadY : 0) - dy)).t.e; } catch (e) { return 'ruta'; }
+}
+function climaTabla() {
+    if (FORZAR_CLIMA) return FORZAR_CLIMA;
+    const m = typeof score === 'number' ? score : 0;
+    if (m < PRIMER_CLIMA) return 'sol';
+    const e = escenarioDe(150), n = Math.floor(m / METROS_POR_CLIMA);
+    const lista = (PERMITIDOS[e] || PERMITIDOS.ruta).filter(c => (DESDE[c] || 0) <= m);
+    if (!lista.length) return 'sol';
+    return lista[Math.floor(H(sem * 131 + n * 17 + NOMBRE_N(e)) * lista.length)];
+}
+window.climaActual = () => climaTabla();
+const _sg = startGameLogic;
+startGameLogic = function () { sem = 1 + Math.floor(Math.random() * 1e6); return _sg.apply(this, arguments); };
+
+// ---------- NOCHE ----------
+const esNoche = () => { try { return window.climaActual() === 'noche'; } catch (e) { return false; } };
+let nf = 0, osc = OSCURIDAD_BASE, tUlt = performance.now();
+function paso() {              // suaviza (una vez por cuadro) para que las luces y la oscuridad no pegan saltos
+    const ahora = performance.now(), dt = Math.min(100, ahora - tUlt) / 16.67; if (ahora === tUlt) return; tUlt = ahora;
+    nf += ((esNoche() ? 1 : 0) - nf) * Math.min(1, 0.05 * dt);
+    const e = escenarioDe(300), obj = OSCURIDAD[e] !== undefined ? OSCURIDAD[e] : OSCURIDAD_BASE;
+    osc += (obj - osc) * Math.min(1, 0.04 * dt);
+}
+window.nocheOscuridad = () => { paso(); return osc; };
+window.nocheLuz = () => nf;
+
+// ---------- BRILLO (se arma una vez y se estampa) ----------
+const BR = {};
+function brillo(r, g, b) {
+    const k = r + ',' + g + ',' + b; if (BR[k]) return BR[k];
+    const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d');
+    const gr = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, `rgba(${r},${g},${b},0.95)`); gr.addColorStop(0.25, `rgba(${r},${g},${b},0.45)`); gr.addColorStop(0.6, `rgba(${r},${g},${b},0.12)`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    x.fillStyle = gr; x.fillRect(0, 0, 128, 128); return (BR[k] = c);
+}
+
+// ---------- LUCIÉRNAGAS (bosque). Las luces de calle de la ciudad y el puente ya las trae el juego; los faroles y fogatas de los escenarios brillan solos de noche (mejoras36) ----------
+const luci = []; for (let i = 0; i < LUCIERNAGAS; i++) luci.push({ x: Math.random() * 400, y: Math.random() * 750, a: Math.random() * 6.28, v: 0.15 + Math.random() * 0.35, f: Math.random() * 6.28 });
+
+const _ds = drawSpeedLines;
+drawSpeedLines = function () {
+    _ds.apply(this, arguments);
+    try {
+        if (nf < 0.02 || (state !== 'PLAYING' && state !== 'PAUSED')) return;
+        const tm = performance.now();
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        // luciérnagas
+        if (LUCIERNAGAS > 0 && escenarioDe(300) === 'bosque') {
+            const g = brillo(190, 255, 120);
+            luci.forEach(l => {
+                l.a += (Math.random() - 0.5) * 0.25; l.x += Math.cos(l.a) * l.v; l.y += Math.sin(l.a) * l.v + 0.15;
+                if (l.x < -10) l.x = 410; else if (l.x > 410) l.x = -10; if (l.y > 760) l.y = -10; else if (l.y < -10) l.y = 760;
+                const b = 0.5 + 0.5 * Math.sin(tm / 380 + l.f); if (b < 0.15) return;
+                ctx.globalAlpha = nf * b * 0.9; ctx.drawImage(g, l.x - 7, l.y - 7, 14, 14);
+            });
+        }
+        ctx.restore();
+    } catch (e) { console.error('Mejoras44 luces:', e); }
+};
+
+} catch (e) { console.error('Mejoras44:', e); } })();
+
 } catch (e) { console.error("Error crítico:", e); }
 </script>
 </body>
