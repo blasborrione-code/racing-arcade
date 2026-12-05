@@ -7288,6 +7288,7 @@ function tramoEn(metros) {
         const p = FORZAR_ESCENARIO.split('_');
         return { t: p[0] === 'ruta' ? { e: 'ruta' } : { e: p[0], mar: p[1] || 'izq' }, a: -1e9, b: 1e9 };       // (los demás escenarios se fuerzan igual: 'desierto', 'nieve'...)
     }
+    if (metros < 0) metros = 0;
     while (GEN.fin <= metros) generarTramo();
     for (let k = GEN.lista.length - 1; k >= 0; k--) { const g = GEN.lista[k]; if (metros >= g.a) return g; }
     return GEN.lista[0];
@@ -8716,6 +8717,36 @@ drawSpeedLines = function () {
 };
 
 } catch (e) { console.error('Mejoras44:', e); } })();
+
+// ===== MEJORAS 45 - ARREGLO: LAS MOTOS QUE VAN POR EL MEDIO DE DOS CARRILES AHORA ESQUIVAN LAS OBRAS (pegar justo ANTES de la línea:  } catch (e) { console.error("Error crítico:", e); }  -- debajo de mejoras44) =====
+// Antes esas motos ignoraban los conos y las máquinas y los atravesaban. Ahora, si hay una obra adelante en su camino, dejan de "filtrar" y se pasan a un carril libre.
+// Si no hay ningún carril libre, se quedan detrás de la obra (como frena un auto común).
+(function () { try {
+
+const VISTA = 320;                 // a cuántos px de distancia ya ven una obra adelante
+const LXM = [75, 157.5, 242.5, 325];
+
+const obraEn = (cx, ancho, e) => enemies.find(o => o.type === 'obs' && !o.crashed && Math.abs(o.x + o.w / 2 - cx) < (ancho + o.w) / 2 + 12 && o.y < e.y + 10 && e.y - (o.y + o.h) < VISTA);
+const ocupado = (e, t) => enemies.some(o => o !== e && o.type !== 'obs' && !o.onc && (o.l === t || o.tl === t) && o.y < e.y + e.h + 70 && o.y + o.h > e.y - 110);
+
+const _up = update;
+update = function (dt) {
+    try {
+        if (state === 'PLAYING') enemies.forEach(e => {
+            if (!e.filtra || e.crashed || e.hit) return;
+            const cx = e.x + e.w / 2, o = obraEn(cx, e.w, e);
+            if (!o) return;
+            // carriles posibles: los dos que ocupa primero, después el resto (el más cercano primero)
+            const cand = [0, 1, 2, 3].sort((a, b) => Math.abs(LXM[a] - cx) - Math.abs(LXM[b] - cx));
+            const t = cand.find(l => !obraEn(LXM[l], e.w, e) && !ocupado(e, l));
+            if (t === undefined) { if (e.y - (o.y + o.h) < 14) e.y = o.y + o.h + 4; return; }     // sin lugar: se queda detrás de la obra
+            e.filtra = false; e.l = t; e.tl = t; e.blink = false; e.chg = true; e.tx = LXM[t] - e.w / 2;
+        });
+    } catch (err) { console.error('Mejoras45:', err); }
+    return _up.apply(this, arguments);
+};
+
+} catch (e) { console.error('Mejoras45:', e); } })();
 
 } catch (e) { console.error("Error crítico:", e); }
 </script>
